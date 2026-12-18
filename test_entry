@@ -1,0 +1,82 @@
+#!/bin/sh
+# Test suite for main.ts (Fast CSV Dedupe Sprint in Node).
+# Runs main.ts with Node's type stripping (node >= 22.18) and checks the
+# brief's behaviour case by case. Exits non-zero on the first failure.
+set -e
+cd "$(dirname "$0")"
+
+pass=0
+fail=0
+
+# check <name> <input-file> <expected-file> [mode]
+# mode "stdin" (default): pipe input to stdout. mode "argv": file mode.
+check() {
+  name="$1"; in="$2"; want="$3"; mode="${4:-stdin}"
+  if [ "$mode" = "argv" ]; then
+    node main.ts "$in" /tmp/dedupe-got.out
+    got=/tmp/dedupe-got.out
+  else
+    node main.ts < "$in" > /tmp/dedupe-got.out
+    got=/tmp/dedupe-got.out
+  fi
+  if cmp -s "$got" "$want"; then
+    pass=$((pass + 1)); echo "ok - $name"
+  else
+    fail=$((fail + 1)); echo "FAIL - $name"
+    echo "--- got ---"; od -c "$got" | head -5
+    echo "--- want ---"; od -c "$want" | head -5
+  fi
+}
+
+# 1. Header once + duplicate rows removed + first-occurrence order kept.
+printf 'id,name\n1,a\n2,b\n1,a\n3,c\n2,b\n' > /tmp/dedupe-in.csv
+printf 'id,name\n1,a\n2,b\n3,c\n' > /tmp/dedupe-want.csv
+check "header once, dups removed, order kept" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 2. A single trailing empty line is ignored.
+printf 'id,name\n1,a\n\n' > /tmp/dedupe-in.csv
+printf 'id,name\n1,a\n' > /tmp/dedupe-want.csv
+check "trailing empty line ignored" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 3. Missing final newline is added.
+printf 'id,name\n1,a' > /tmp/dedupe-in.csv
+printf 'id,name\n1,a\n' > /tmp/dedupe-want.csv
+check "missing final newline added" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 4. Empty input produces empty output.
+printf '' > /tmp/dedupe-in.csv
+printf '' > /tmp/dedupe-want.csv
+check "empty input" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 5. Header only.
+printf 'id,name\n' > /tmp/dedupe-in.csv
+printf 'id,name\n' > /tmp/dedupe-want.csv
+check "header only" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 6. CRLF line endings preserved byte-for-byte.
+printf 'id,name\r\n1,a\r\n1,a\r\n2,b\r\n' > /tmp/dedupe-in.csv
+printf 'id,name\r\n1,a\r\n2,b\r\n' > /tmp/dedupe-want.csv
+check "CRLF preserved" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 7. A data row identical to the header is a duplicate and is removed.
+printf 'id,name\n1,a\nid,name\n2,b\n' > /tmp/dedupe-in.csv
+printf 'id,name\n1,a\n2,b\n' > /tmp/dedupe-want.csv
+check "data row identical to header removed" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 8. An interior empty line is a real row: kept exactly once.
+printf 'id,name\n1,a\n\n\n2,b\n' > /tmp/dedupe-in.csv
+printf 'id,name\n1,a\n\n2,b\n' > /tmp/dedupe-want.csv
+check "interior empty line kept once" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+# 9. argv file mode: node main.ts in.csv out.csv.
+printf 'id,name\n1,a\n1,a\n2,b\n' > /tmp/dedupe-in.csv
+printf 'id,name\n1,a\n2,b\n' > /tmp/dedupe-want.csv
+check "argv file mode" /tmp/dedupe-in.csv /tmp/dedupe-want.csv argv
+
+# 10. Whitespace-only rows are kept verbatim, not trimmed or dropped.
+printf 'id,name\n   \n1,a\n   \n\t\n' > /tmp/dedupe-in.csv
+printf 'id,name\n   \n1,a\n\t\n' > /tmp/dedupe-want.csv
+check "whitespace rows kept verbatim" /tmp/dedupe-in.csv /tmp/dedupe-want.csv
+
+echo "test_entry: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]
